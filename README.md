@@ -44,7 +44,7 @@ Intronic retroelements were obtained for "brain-enriched genes" and "other genes
 bedtools intersect -a <introns.bed> -b <GRCh38_GENCODE_REs.gtf> > <introns_with_REs.bed>
 ```
 
-The number of intronic sense and antisense retroelements was obtained by counting the intersections between the introns.bed and the retroelement GTF, and introns without retroelements were filtered out before plotting (see script: ).
+The number of intronic sense and antisense retroelements was obtained by counting the intersections between the introns.bed and the retroelement GTF, and introns without retroelements were filtered out before plotting (see script: intronic_RE_count.R).
 
 ```bash
 bedtools intersect -a <GRCh38_GENCODE_REs.gtf> -b <introns.bed> -s -c > <sense_intronic_REs.bed>
