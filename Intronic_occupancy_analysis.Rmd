@@ -1,0 +1,767 @@
+---
+title: "EP_AO_intronic occupancy analysis script"
+author: "Agnes"
+date: "2026-07-31"
+output: html_document
+---
+
+# =============================================================================
+# INTRONIC TE OCCUPANCY ANALYSIS — COMPLETE PIPELINE
+# Classes: LINE-1, SINE, SVA (from RepeatMasker), LTR, DNA transposons,
+#          Processed pseudogenes/retrogenes (from GENCODE GTF)
+# Orientations: Sense (passenger) and Antisense
+# Deduplication: each unique element counted once per orientation
+# =============================================================================
+
+```{r setup, include=FALSE}
+library(rtracklayer)
+library(GenomicRanges)
+library(dplyr)
+library(tidyverse)
+library(ggplot2)
+library(readxl)
+library(writexl)
+library(scales)
+
+setwd("~/Desktop/ZNF638 project/R_ZNF638/Neuronal gene_TE content")
+```
+
+```{r input files}
+# Load GENCODE GTF (needed for pseudogenes only)
+gtf    <- import("gencode.v38.annotation.sorted.gtf")
+gtf_df <- as.data.frame(gtf)
+
+# Load introns SAF
+saf <- read.table("filtered_allintrons.saf", header = TRUE, sep = "\t")
+cat("Introns loaded:", nrow(saf), "\n")
+
+# Load RepeatMasker GTF
+rmsk_raw <- read.table("Repeatmsk_hg38.gtf",
+                       header = FALSE, sep = "\t",
+                       quote  = "", comment.char = "#")
+colnames(rmsk_raw) <- c("chr","source","feature","start","end",
+                        "score","strand","frame","attributes")
+
+# Extract repeat name from attributes
+rmsk_raw$repeat_name <- gsub('.*gene_id "([^"]+)".*', '\\1', rmsk_raw$attributes)
+
+# Add unique ID to every repeat row — essential for deduplication
+rmsk_raw <- rmsk_raw %>% mutate(repeat_uid = row_number())
+
+cat("RepeatMasker entries loaded:", nrow(rmsk_raw), "\n")
+
+```
+
+
+```{r CLASSIFY REPEATS}
+# SVA comes from RepeatMasker (confirmed present as SVA_A/B/C/D/E/F)
+# SVA must come BEFORE SINE in case_when to avoid misclassification
+
+rmsk_raw <- rmsk_raw %>%
+  mutate(repeat_class = case_when(
+    
+    #ALL LINEs
+    grepl("^L1|^L2|^L3|^L4|^CR1|^RTE|^Penelope|^HAL1|^Tx1|^MamRTE|^MamTip",
+          repeat_name) ~ "LINE",
+    
+    # SVA 
+    grepl("^SVA", repeat_name) ~ "SVA",
+    
+    #SINE 
+    grepl("^Alu|^B1|^B2|^B4|^ID|^MIR|^FLAM|^FRAM|^MamSINE",
+          repeat_name) ~ "SINE",
+    
+    # LTR
+    grepl(paste0("^LTR|^ERV|^HERV|^MaLR|^THE|^MST|^MLT|^MSTA|^MSTB|",
+                 "^MSTC|^MSTD|^HUERS|^PRIMA|^PABL|^THE1|^MTA|^MTB|^MTC|",
+                 "^MTD|^HERVK|^HERVL|^HERVH|^HERVI|-int$|_int$"),
+          repeat_name) ~ "LTR",
+    
+    # DNA transposons
+    grepl(paste0("^Charlie|^Tigger|^MER|^hAT|^TcMar|^Mariner|^Harbinger|",
+                 "^Helitron|^Crypton|^PiggyBac|^DNA|^Kolobok|^EnSpm|^CMC|",
+                 "^Zator|^Sola|^MULE|^MADE|^OldhAT"),
+          repeat_name) ~ "DNA_transposon",
+    
+    # Exclude simple repeats, satellites, low complexity
+    grepl("^\\(|rich$|-rich|^Simple|^Low|^Satellite|^sat|^SAT",
+          repeat_name) ~ "EXCLUDE",
+    
+    TRUE ~ "CHECK"
+  ))
+
+# Sanity check — confirm SVA is now captured
+cat("\n--- RepeatMasker classification ---\n")
+print(table(rmsk_raw$repeat_class))
+
+cat("\n--- SVA subfamilies captured ---\n")
+rmsk_raw %>%
+  filter(repeat_class == "SVA") %>%
+  count(repeat_name, sort = TRUE) %>%
+  print()
+
+# Keep only RepeatMasker elements > 1 kb
+#rmsk_raw <- rmsk_raw %>%
+  #mutate(element_length = end - start + 1) %>%
+ # filter(element_length > 1000)
+
+#cat("RepeatMasker entries >1 kb:", nrow(rmsk_raw), "\n")
+
+cat("\n--- Top unclassified (CHECK) entries ---\n")
+rmsk_raw %>%
+  filter(repeat_class == "CHECK") %>%
+  count(repeat_name, sort = TRUE) %>%
+  head(20) %>%
+  print()
+
+```
+
+```{r PROCESSED PSEUDOGENES / RETROGENES}
+#EXTRACT PROCESSED PSEUDOGENES / RETROGENES FROM GENCODE GTF
+
+retro_pseudogene_types <- c("processed_pseudogene")
+
+pseudo_df <- gtf_df %>%
+  dplyr::filter(type == "gene",
+                gene_type %in% retro_pseudogene_types) %>%
+  dplyr::select(seqnames, start, end, strand, gene_name, gene_type)
+
+# extract retrogenes via GTF tag 
+# check tag column type first — run once:
+# class(gtf_df$tag)
+
+retro_df <- gtf_df %>%
+  dplyr::filter(type == "gene", tag == "retrogene") %>%   # use sapply version below if tag is a list-column
+  dplyr::select(seqnames, start, end, strand, gene_name, gene_type)
+
+cat("Retrogenes found (tag):", nrow(retro_df), "\n")
+
+# ── ADD: combine pseudogenes + retrogenes into one set ───────────────────────
+pseudo_df <- bind_rows(pseudo_df, retro_df) %>%
+  distinct(seqnames, start, end, strand, gene_name, .keep_all = TRUE)
+
+cat("processed pseudogenes + retrogenes combined:", nrow(pseudo_df), "\n")
+table(pseudo_df$gene_type)
+
+```
+
+```{r BUILD GRANGES}
+
+# Introns
+introns <- GRanges(
+  seqnames  = saf$Chr,
+  ranges    = IRanges(start = saf$Start, end = saf$End),
+  strand    = saf$Strand,
+  intron_id = saf$GeneID
+)
+
+total_intronic_bp <- sum(saf$End - saf$Start + 1)
+cat("Total intronic sequence (bp):", total_intronic_bp, "\n")
+
+# RepeatMasker elements (includes LINE_1, SVA, SINE, LTR, DNA_transposon)
+rmsk_gr <- GRanges(
+  seqnames     = rmsk_raw$chr,
+  ranges       = IRanges(start = rmsk_raw$start, end = rmsk_raw$end),
+  strand       = rmsk_raw$strand,
+  repeat_name  = rmsk_raw$repeat_name,
+  repeat_class = rmsk_raw$repeat_class,
+  repeat_uid   = rmsk_raw$repeat_uid
+)
+
+# Pseudogenes
+pseudo_gr <- GRanges(
+  seqnames  = pseudo_df$seqnames,
+  ranges    = IRanges(start = pseudo_df$start, end = pseudo_df$end),
+  strand    = pseudo_df$strand,
+  gene_name = pseudo_df$gene_name,
+  gene_type = pseudo_df$gene_type
+)
+```
+
+```{r HELPER FUNCTION — OVERLAP + DEDUPLICATION}
+# For each element, sums overlap_length across all introns it overlaps
+# (so one element spanning 2 introns is counted once, not twice)
+
+get_occupancy <- function(query_gr,
+                          source_df,
+                          introns_gr,
+                          saf_df,
+                          orientation,      # "sense" or "antisense"
+                          class_col  = NULL,  # column name for repeat_class in source_df
+                          fixed_class = NULL, # if all rows same class, set here
+                          uid_col    = NULL) { # column for unique element ID
+  
+# Find overlaps
+if (orientation == "sense") {
+    hits <- findOverlaps(query_gr, introns_gr, ignore.strand = FALSE)
+    keep <- seq_along(queryHits(hits))
+  } else {
+    hits  <- findOverlaps(query_gr, introns_gr, ignore.strand = TRUE)
+    q_str <- as.character(strand(query_gr))[queryHits(hits)]
+    i_str <- saf_df$Strand[subjectHits(hits)]
+    keep  <- which(q_str != i_str)
+  }
+  
+if (length(keep) == 0) {
+    cat("No", orientation, "overlaps found.\n")
+    return(NULL)
+  }
+  
+  q_idx <- queryHits(hits)[keep]
+  s_idx <- subjectHits(hits)[keep]
+  
+  df <- source_df[q_idx, ] %>%
+    mutate(
+      intron_id      = saf_df$GeneID[s_idx],
+      intron_start   = saf_df$Start[s_idx],
+      intron_end     = saf_df$End[s_idx],
+      intron_strand  = saf_df$Strand[s_idx],
+      overlap_start  = pmax(start, intron_start),
+      overlap_end    = pmin(end,   intron_end),
+      overlap_length = pmax(0, overlap_end - overlap_start + 1)
+    )
+  
+# Assign class
+if (!is.null(fixed_class)) {
+    df$repeat_class <- fixed_class
+  } else {
+    df$repeat_class <- df[[class_col]]
+  }
+  
+# Assign UID
+  if (!is.null(uid_col)) {
+    df$uid <- df[[uid_col]]
+  } else {
+    df$uid <- q_idx
+  }
+  
+# Deduplicate: sum bp per unique element, then summarise per class
+  deduped <- df %>%
+    filter(!repeat_class %in% c("EXCLUDE", "CHECK")) %>%
+    group_by(uid, repeat_class) %>%
+    summarise(overlap_length = sum(overlap_length), .groups = "drop")
+  
+  summary_out <- deduped %>%
+    group_by(repeat_class) %>%
+    summarise(
+      n_elements = n(),
+      total_bp   = sum(overlap_length),
+      fraction   = round(total_bp / total_intronic_bp * 100, 3),
+      .groups    = "drop"
+    ) %>%
+    mutate(orientation = orientation)
+  
+  return(list(df = df, summary = summary_out))
+}
+```
+
+```{r RUN OVERLAPS — ALL CLASSES, BOTH ORIENTATIONS}
+
+cat("\n--- Running overlaps ---\n")
+
+# Clean rmsk data frame for passing to helper
+rmsk_df_clean <- rmsk_raw %>%
+  dplyr::select(chr, start, end, strand, repeat_name, repeat_class, repeat_uid) %>%
+  dplyr::rename(seqnames = chr)
+
+# RepeatMasker — sense and antisense
+# (covers LINE_1, SVA, SINE, LTR, DNA_transposon in one pass)
+sense_rmsk     <- get_occupancy(rmsk_gr, rmsk_df_clean, introns, saf,
+                                "sense",
+                                class_col = "repeat_class",
+                                uid_col   = "repeat_uid")
+
+antisense_rmsk <- get_occupancy(rmsk_gr, rmsk_df_clean, introns, saf,
+                                "antisense",
+                                class_col = "repeat_class",
+                                uid_col   = "repeat_uid")
+
+# Pseudogenes — sense and antisense
+sense_pseudo     <- get_occupancy(pseudo_gr, pseudo_df, introns, saf,
+                                  "sense",
+                                  fixed_class = "PSEUDOGENE_RETROGENE")
+
+antisense_pseudo <- get_occupancy(pseudo_gr, pseudo_df, introns, saf,
+                                  "antisense",
+                                  fixed_class = "PSEUDOGENE_RETROGENE")
+```
+
+```{r COMBINE SUMMARIES}
+all_sense <- bind_rows(
+  sense_rmsk$summary,
+  sense_pseudo$summary
+) %>% filter(!repeat_class %in% c("EXCLUDE", "CHECK"))
+
+all_antisense <- bind_rows(
+  antisense_rmsk$summary,
+  antisense_pseudo$summary
+) %>% filter(!repeat_class %in% c("EXCLUDE", "CHECK"))
+
+cat("\n--- Sense occupancy ---\n")
+print(all_sense)
+
+cat("\n--- Antisense occupancy ---\n")
+print(all_antisense)
+```
+
+```{r TOTAL ELEMENTS IN GENOME}
+total_rmsk <- rmsk_raw %>%
+  filter(!repeat_class %in% c("EXCLUDE", "CHECK")) %>%
+  group_by(repeat_class) %>%
+  summarise(total_genome = n(), .groups = "drop")
+
+total_pseudo <- data.frame(
+  repeat_class = "PSEUDOGENE_RETROGENE",
+  total_genome = nrow(pseudo_df)
+)
+
+total_genome <- bind_rows(total_rmsk, total_pseudo)
+```
+
+```{r FINAL SUMMARY TABLE}
+summary_table <- total_genome %>%
+  left_join(
+    all_sense %>%
+      dplyr::select(repeat_class, n_elements, total_bp, fraction) %>%
+      dplyr::rename(sense_count = n_elements,
+             sense_bp    = total_bp,
+             sense_pct   = fraction),
+    by = "repeat_class"
+  ) %>%
+  left_join(
+    all_antisense %>%
+      dplyr::select(repeat_class, n_elements, total_bp, fraction) %>%
+      dplyr::rename(antisense_count = n_elements,
+             antisense_bp    = total_bp,
+             antisense_pct   = fraction),
+    by = "repeat_class"
+  ) %>%
+  dplyr::arrange(desc(sense_pct)) %>%
+  dplyr::rename(
+    Class                              = repeat_class,
+    `Total in genome`                  = total_genome,
+    `Sense intronic (passenger)`       = sense_count,
+    `Sense intronic (bp)`              = sense_bp,
+    `Sense % of intronic sequence`     = sense_pct,
+    `Antisense intronic`               = antisense_count,
+    `Antisense intronic (bp)`          = antisense_bp,
+    `Antisense % of intronic sequence` = antisense_pct
+  )
+
+cat("\n--- FINAL SUMMARY TABLE ---\n")
+print(summary_table)
+
+write_xlsx(summary_table, "intronic_TE_occupancy_full_table.xlsx")
+cat("Table saved: intronic_TE_occupancy_full_table.xlsx\n")
+
+```
+
+```{r FINAL SUMMARY TABLE}
+##------------------------------------------------------------
+## Add a unique locus ID to pseudo_df (needed for correct dedup)
+##------------------------------------------------------------
+pseudo_df <- pseudo_df %>%
+  mutate(pseudo_uid = row_number())
+
+# keep pseudo_gr in sync with this new column
+pseudo_gr <- GRanges(
+  seqnames   = pseudo_df$seqnames,
+  ranges     = IRanges(start = pseudo_df$start, end = pseudo_df$end),
+  strand     = pseudo_df$strand,
+  gene_name  = pseudo_df$gene_name,
+  gene_type  = pseudo_df$gene_type,
+  pseudo_uid = pseudo_df$pseudo_uid
+)
+
+##------------------------------------------------------------
+## Run get_occupancy with class_col = "gene_type" instead of fixed_class
+##------------------------------------------------------------
+sense_pseudo_bytype <- get_occupancy(pseudo_gr, pseudo_df, introns, saf,
+                                     "sense",
+                                     class_col = "gene_type",
+                                     uid_col   = "pseudo_uid")
+
+antisense_pseudo_bytype <- get_occupancy(pseudo_gr, pseudo_df, introns, saf,
+                                         "antisense",
+                                         class_col = "gene_type",
+                                         uid_col   = "pseudo_uid")
+
+##------------------------------------------------------------
+## View the per-category breakdown
+##------------------------------------------------------------
+cat("\n--- Sense, by pseudogene/retrogene category ---\n")
+print(sense_pseudo_bytype$summary)
+
+cat("\n--- Antisense, by pseudogene/retrogene category ---\n")
+print(antisense_pseudo_bytype$summary)
+
+##------------------------------------------------------------
+## Combined side-by-side table
+##------------------------------------------------------------
+category_summary <- full_join(
+  sense_pseudo_bytype$summary %>% 
+    dplyr::select(repeat_class, n_sense = n_elements, sense_bp = total_bp, sense_pct = fraction),
+  antisense_pseudo_bytype$summary %>% 
+    dplyr::select(repeat_class, n_antisense = n_elements, antisense_bp = total_bp, antisense_pct = fraction),
+  by = "repeat_class"
+) %>%
+  dplyr::rename(gene_type = repeat_class) %>%
+  dplyr::mutate(across(c(n_sense, n_antisense, sense_bp, antisense_bp), ~replace_na(., 0)))
+
+print(category_summary)
+
+```
+
+```{r PLOT — GROUPED BARS SENSE VS ANTISENSE, echo=FALSE}
+# Class display order fixed order
+library(ggplot2)
+library(dplyr)
+
+# 1. SET HARDCODED CONSTANTS
+class_order <- c("LINE", "SINE", "LTR", "PSEUDOGENE_RETROGENE", "SVA", "DNA_transposon")
+
+class_labels <- c(
+  "LINE"                 = "LINEs",
+  "SINE"                 = "SINEs",
+  "LTR"                  = "LTR elements",
+  "PSEUDOGENE_RETROGENE" = "Pseudogenes & Retrogenes",
+  "SVA"                  = "SVAs",
+  "DNA_transposon"       = "DNA transposons"
+)
+
+sense_colors <- c(
+  "LINE"                 = "#b06a78",
+  "SINE"                 = "#66b3a6",
+  "LTR"                  = "#ddcc77",
+  "PSEUDOGENE_RETROGENE" = "#c4add9",
+  "SVA"                  = "#e08a6b", 
+  "DNA_transposon"       = "#88c27a"
+)
+
+antisense_color <- "#cfd8dc" # Light de-emphasized grey
+
+# 2. COMBINE AND RE-FORMAT DATA (This generates the line breaks)
+plot_data <- bind_rows(
+  all_sense %>% mutate(orientation = "Sense (passenger)"),
+  all_antisense %>% mutate(orientation = "Antisense")
+) %>%
+  filter(repeat_class %in% class_order) %>% 
+  mutate(
+    repeat_class = factor(repeat_class, levels = class_order),
+    fill_key     = paste(repeat_class, orientation),
+    
+    # CRITICAL: Creates two separate lines by adding \n between % and (n=...)
+    formatted_label = ifelse(
+      fraction >= 1.0,
+      sprintf("%.1f%%\n(n=%s)", fraction, format(as.integer(n_elements), big.mark=",")),  
+      sprintf("%.2f%%\n(n=%s)", fraction, format(as.integer(n_elements), big.mark=","))   
+    )
+  )
+
+# Build manual fill colors
+fill_values <- c(
+  setNames(sense_colors[names(sense_colors)],
+           paste(names(sense_colors), "Sense (passenger)")),
+  setNames(rep(antisense_color, length(sense_colors)),
+           paste(names(sense_colors), "Antisense"))
+)
+
+# 3. GENERATE COMPLETE PLOT WITH STACKED TEXT
+ggplot(plot_data,
+       aes(x    = repeat_class,
+           y    = fraction,
+           fill = fill_key)) +
+  geom_col(position = position_dodge(width = 0.75), # Increased from 0.75
+           width = 0.62, color = "white") +         # Decreased from 0.68
+  
+  geom_text(aes(label = formatted_label),
+            position   = position_dodge(width = 0.75), # Match the dodge width above!
+            angle      = 0,            
+            vjust      = -0.2,          
+            lineheight = 0.85,          
+            size       = 3,                          # Dropping to 2.2 keeps them inside bar lanes
+            fontface   = "bold") +
+  
+  scale_fill_manual(
+    values = fill_values,
+    breaks = c("LINE Sense (passenger)", "LINE Antisense"), 
+    labels = c("Sense (passenger)", "Antisense"),
+    name   = "Orientation"
+  ) +
+  scale_x_discrete(labels = class_labels) +
+  
+  # Adds headroom padding on y-axis so text elements don't hit the ceiling
+  # Sets the axis line limits and ticks exactly up to 14
+  scale_y_continuous(limits = c(0, 14), 
+                     breaks = seq(0, 14, by = 2), 
+                     expand = expansion(mult = c(0, 0.05))) + 
+  
+  # CRITICAL: Prevents R from clipping/cutting off labels that sit near 14
+  coord_cartesian(ylim = c(0, 13), clip = "off") + 
+  
+  theme_classic(base_size = 13) +
+  theme(
+    plot.title      = element_text(face = "bold", margin = margin(b = 10)),
+    axis.text.x     = element_text(size = 10, face = "bold"),
+    axis.title.y    = element_text(margin = margin(r = 10)),
+    legend.position = "top",
+    legend.margin   = margin(b = -5)
+  ) +
+  labs(
+    title    = "Intronic occupancy by sense and antisense retroelements",
+    subtitle = "Fraction of total intronic sequence — deduplicated counts",
+    x        = NULL,
+    y        = "% of total intronic sequence"
+  )
+
+ggsave("intronic_sense_antisense_occupancy.pdf", width = 11, height = 6, dpi = 250)
+cat("Plot saved: intronic_sense_antisense_occupancy.pdf\n")
+```
+
+```{r PLOT — GROUPED BARS SENSE VS ANTISENSE, echo=FALSE}
+# =============================================================================
+# A. EXTEND get_occupancy() WITH AN "all" (ORIENTATION-INDEPENDENT) MODE
+# =============================================================================
+# "all" = count any overlap between an element and an intron, regardless of
+# strand. Each element is still deduplicated (summed once across all introns
+# it overlaps), so a LINE-1 spanning two introns in different orientations
+# is counted once for its total occupied bp.
+
+get_occupancy_all <- function(query_gr,
+                              source_df,
+                              introns_gr,
+                              saf_df,
+                              class_col   = NULL,
+                              fixed_class = NULL,
+                              uid_col     = NULL) {
+  
+  hits <- findOverlaps(query_gr, introns_gr, ignore.strand = TRUE)
+  
+  if (length(hits) == 0) {
+    cat("No overlaps found.\n")
+    return(NULL)
+  }
+  
+  q_idx <- queryHits(hits)
+  s_idx <- subjectHits(hits)
+  
+  df <- source_df[q_idx, ] %>%
+    mutate(
+      intron_id      = saf_df$GeneID[s_idx],
+      intron_start   = saf_df$Start[s_idx],
+      intron_end     = saf_df$End[s_idx],
+      overlap_start  = pmax(start, intron_start),
+      overlap_end    = pmin(end,   intron_end),
+      overlap_length = pmax(0, overlap_end - overlap_start + 1)
+    )
+  
+  if (!is.null(fixed_class)) {
+    df$repeat_class <- fixed_class
+  } else {
+    df$repeat_class <- df[[class_col]]
+  }
+  
+  if (!is.null(uid_col)) {
+    df$uid <- df[[uid_col]]
+  } else {
+    df$uid <- q_idx
+  }
+  
+  # Deduplicate per element first (sum bp across all introns it touches,
+  # any orientation), then per class
+  deduped <- df %>%
+    filter(!repeat_class %in% c("EXCLUDE", "CHECK")) %>%
+    group_by(uid, repeat_class) %>%
+    summarise(overlap_length = sum(overlap_length), .groups = "drop")
+  
+  summary_out <- deduped %>%
+    group_by(repeat_class) %>%
+    summarise(
+      n_elements = n(),
+      total_bp   = sum(overlap_length),
+      fraction   = round(total_bp / total_intronic_bp * 100, 3),
+      .groups    = "drop"
+    ) %>%
+    mutate(orientation = "all")
+  
+  return(list(df = df, summary = summary_out))
+}
+
+# Run for RepeatMasker classes and pseudogenes
+all_rmsk   <- get_occupancy_all(rmsk_gr, rmsk_df_clean, introns, saf,
+                                class_col = "repeat_class",
+                                uid_col   = "repeat_uid")
+
+all_pseudo <- get_occupancy_all(pseudo_gr, pseudo_df, introns, saf,
+                                fixed_class = "PSEUDOGENE_RETROGENE")
+
+all_total <- bind_rows(all_rmsk$summary, all_pseudo$summary) %>%
+  filter(!repeat_class %in% c("EXCLUDE", "CHECK")) %>%
+  filter(repeat_class %in% class_order)
+
+cat("\n--- Orientation-independent occupancy ---\n")
+print(all_total)
+
+# =============================================================================
+# B. HELPER — BUILD PIE-READY DATA (adds an "Other" remainder slice)
+# =============================================================================
+
+build_pie_data <- function(summary_df, class_order, class_labels) {
+  
+  df <- summary_df %>%
+    filter(repeat_class %in% class_order) %>%
+    mutate(repeat_class = factor(repeat_class, levels = class_order))
+  
+  other_pct <- max(0, 100 - sum(df$fraction))
+  
+  pie_df <- df %>%
+    transmute(
+      label      = class_labels[as.character(repeat_class)],
+      fraction   = fraction,
+      n_elements = n_elements
+    ) %>%
+    bind_rows(data.frame(label = "Other intronic sequence",
+                         fraction = other_pct,
+                         n_elements = NA_integer_)) %>%
+    mutate(label = factor(label, levels = c(class_labels[class_order],
+                                            "Other intronic sequence")))
+  
+  return(pie_df)
+}
+
+# Shared colour palette (your sense_colors + a darker grey for "Other")
+pie_colors <- c(
+  "LINEs"                 = "#b06a78",
+  "SINEs"                 = "#66b3a6",
+  "LTR elements"          = "#ddcc77",
+  "Pseudogenes & Retrogenes" = "#c4add9",
+  "SVAs"                  = "#e08a6b", 
+  "DNA transposons"       = "#88c27a",
+  "Other intronic sequence" = "#4477aa"
+)
+
+# Generic pie plotting function — plain pie, no in-chart labels
+plot_pie <- function(pie_df, title, subtitle, colors = pie_colors, small_threshold = 2) {
+  
+  pie_df <- pie_df %>%
+    arrange(label) %>%
+    mutate(
+      frac_end    = cumsum(fraction) / 100,
+      frac_start  = frac_end - fraction / 100,
+      mid_angle   = (frac_start + frac_end) / 2 * 2 * pi,
+      label_x_in  = 0.6 * sin(mid_angle),
+      label_y_in  = 0.6 * cos(mid_angle),
+      edge_x      = 1.0 * sin(mid_angle),
+      edge_y      = 1.0 * cos(mid_angle),
+      pct_label   = ifelse(fraction >= 1, sprintf("%.1f%%", fraction), sprintf("%.2f%%", fraction)),
+      is_small    = fraction < small_threshold
+    )
+  
+  wedges <- build_pie_polygons(pie_df)
+  
+  big_df <- pie_df %>% filter(!is_small)
+  small_df <- pie_df %>% 
+    filter(is_small) %>%
+    arrange(mid_angle) %>%
+    mutate(
+      label_y    = seq(from = -0.5, by = -0.14, length.out = n()),
+      label_x    = 1.08,
+      line_color = colors[as.character(label)]
+    )
+  
+  p <- ggplot() +
+    geom_polygon(data = wedges, aes(x = x, y = y, fill = label, group = group),
+                color = "white", linewidth = 0.6) +
+    coord_fixed(xlim = c(-1.3, 1.6), ylim = c(-1.3, 1.3), clip = "off") +
+    scale_fill_manual(values = colors, name = NULL) +
+    theme_void(base_size = 13) +
+    theme(plot.title      = element_text(face = "bold", hjust = 0.5),
+          plot.subtitle   = element_text(hjust = 0.5, margin = margin(b = 10)),
+          legend.position = "right") +
+    labs(title = title, subtitle = subtitle)
+  
+  if (nrow(big_df) > 0) {
+    p <- p + geom_text(data = big_df, aes(x = label_x_in, y = label_y_in, label = pct_label),
+                       size = 3.5, fontface = "bold", color = "black")
+  }
+  
+  if (nrow(small_df) > 0) {
+    p <- p +
+      geom_segment(data = small_df,
+                   aes(x = edge_x, y = edge_y, xend = label_x, yend = label_y, color = label),
+                   linewidth = 0.6, show.legend = FALSE) +
+      scale_color_manual(values = colors) +
+      geom_text(data = small_df,
+                aes(x = label_x, y = label_y, label = pct_label),
+                size = 3.5, fontface = "bold", color = "black",
+                vjust = -0.6, hjust = 0)
+  }
+  
+  return(p)
+}
+
+```
+
+```{r pie}
+# =============================================================================
+# PIE — Orientation-independent occupancy by class
+# =============================================================================
+
+pie1_df <- build_pie_data(all_total, class_order, class_labels)
+
+build_pie_polygons <- function(pie_df, n_points = 100) {
+  wedges <- lapply(seq_len(nrow(pie_df)), function(i) {
+    angles <- seq(
+      2 * pi * pie_df$frac_start[i],
+      2 * pi * pie_df$frac_end[i],
+      length.out = max(2, ceiling(n_points * pie_df$fraction[i] / 100))
+    )
+
+    x <- c(0, sin(angles))
+    y <- c(0, cos(angles))
+
+    data.frame(
+      x = x,
+      y = y,
+      group = rep(i, length(x)),
+      label = rep(as.character(pie_df$label[i]), length(x))
+    )
+  })
+
+  do.call(rbind, wedges)
+}
+
+pie1 <- plot_pie(
+  pie1_df,
+  title    = "Intronic occupancy by repeat class",
+  subtitle = "Independent of orientation — each element counted once"
+)
+
+print(pie1)
+ggsave("pie1_intronic_occupancy_all.pdf", pie1, width = 7, height = 5, dpi = 250)
+
+# Save the pie 1 data table
+write_xlsx(pie1_df, "pie1_intronic_occupancy_all_table.xlsx")
+
+```
+
+
+```{r SANITY CHECKS}
+cat("\n--- SANITY CHECKS ---\n")
+cat("Total intronic bp:", total_intronic_bp, "\n\n")
+
+check <- summary_table %>%
+  dplyr::select(Class,
+                `Total in genome`,
+                `Sense intronic (passenger)`,
+                `Antisense intronic`) %>%
+  mutate(
+    `Sense + Antisense`  = `Sense intronic (passenger)` + `Antisense intronic`,
+    `Ratio vs genome`    = round((`Sense + Antisense`) / `Total in genome`, 3)
+  )
+
+print(check)
+cat("\nNote: Ratio > 1 is biologically possible for elements at overlapping gene loci\n")
+cat("      (same element is sense for one gene's intron, antisense for another's)\n")
+
+```
