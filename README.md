@@ -39,8 +39,8 @@ bedtools intersect -a <introns.bed> -b <GRCh38_GENCODE_REs.gtf> > <intronic_REs.
 The number of intronic sense and antisense retroelements was obtained by counting the intersections between the introns.bed and the retroelement GTF, and introns without retroelements were filtered out before plotting (see script: ).
 
 ```bash
-bedtools intersect -a <introns.bed> -b <GRCh38_GENCODE_REs.gtf> -s -c > <sense_intronic_REs.bed>
-bedtools intersect -a <introns.bed> -b <GRCh38_GENCODE_REs.gtf> -S -c > <antisense_intronic_REs.bed>
+bedtools intersect -a <GRCh38_GENCODE_REs.gtf> -b <introns.bed> -s -c > <sense_intronic_REs.bed>
+bedtools intersect -a <GRCh38_GENCODE_REs.gtf> -b <introns.bed> -S -c > <antisense_intronic_REs.bed>
 ```
 
 ## Phylogenetic analysis
