@@ -67,7 +67,7 @@ featureCounts -s2 -F GTF -g gene_id -a <genome_annotation.gtf> -o <output.txt> <
 
 ### Differential expression analysis
 
-`featureCounts` outputs were processed in R using DESeq2 to perform gene and transposable elements differential expression analysis on median-of-ratios-normalised counts (see script: Bulk_RNAseq_DE_DESeq2_analysis.Rmd).
+`featureCounts` outputs were processed in R using DESeq2 to perform gene and transposable elements differential expression analysis on median-of-ratios-normalised counts (see script: Bulk_RNAseq_DESeq2_analysis.R).
 
 ## CUT&RUN sequencing analysis
 
