@@ -5,8 +5,6 @@
 - [Softwares](#softwares)
 - [Intronic retroelements occupancy analysis](#intronic-retroelements-occupancy-analysis)
 - [Characterisation of intronic retroelements in neural genes](#characterisation-of-intronic-retroelements-in-neural-genes)
-- [Phylogenetic analysis](#phylogenetic-analysis)
-- [GWAS analysis](#gwas-analysis)
 - [Bulk RNA short-read sequencing](#bulk-rna-short-read-sequencing)
 - [CUT&RUN sequencing analysis](#cutrun-sequencing-analysis)
 - [Native RIP-seq analysis](#native-rip-seq-analysis)
@@ -42,12 +40,6 @@ The number of intronic sense and antisense retroelements was obtained by countin
 bedtools intersect -a <GRCh38_GENCODE_REs.gtf> -b <introns.bed> -s -c > <sense_intronic_REs.bed>
 bedtools intersect -a <GRCh38_GENCODE_REs.gtf> -b <introns.bed> -S -c > <antisense_intronic_REs.bed>
 ```
-
-## Phylogenetic analysis
-
-
-## Integrated analysis of brain-specific regulatory effects at the ZNF638 locus
-
 
 ## Bulk RNA short-read sequencing
 
