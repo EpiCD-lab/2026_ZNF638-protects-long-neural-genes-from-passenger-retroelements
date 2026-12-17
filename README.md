@@ -67,7 +67,7 @@ featureCounts -s2 -F GTF -g gene_id -a <genome_annotation.gtf> -o <output.txt> <
 
 ### Differential expression analysis
 
-`featureCounts` outputs were processed in R using DESeq2 to perform gene and transposable elements differential expression analysis on median-of-ratios-normalised counts (see script: Bulk_RNAseq_DEA_DESeq2_example.Rmd).
+`featureCounts` outputs were processed in R using DESeq2 to perform gene and transposable elements differential expression analysis on median-of-ratios-normalised counts (see script: Bulk_RNAseq_DE_DESeq2_analysis.Rmd).
 
 ## CUT&RUN sequencing analysis
 
@@ -112,11 +112,10 @@ bedtools sample -i unaffected_L1s_1kb.bed -n 384 > unaffected_L1_1kb_rep#.bed
 bedtools getfasta -s -name -fi <hg38.fa> -bed <affected_L1s_1kb_rep#.bed> -fo <unaffected_L1s_1kb_rep#.fasta>
 
 # MAFFT alignment against L1HS
-time mafft --add <*_L1_1kb_*.fasta> --keeplength <L1HS_consensus.fa> > <*_aligned.fasta>
+mafft --add <*_L1_1kb_*.fasta> --keeplength <L1HS_consensus.fa> > <*_aligned.fasta>
 
 #FIMO motif search
 fimo --oc . --verbosity 1 --bgfile --nrdb-- --thresh 0.001 <motifs.meme> <*_L1_1kb_*.fasta>
-
 ```
 
 ## Native RIP-seq analysis
