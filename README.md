@@ -71,7 +71,7 @@ featureCounts -s2 -F GTF -g gene_id -a <genome_annotation.gtf> -o <output.txt> <
 
 ## CUT&RUN sequencing analysis
 
-Paired-end CUT&RUN reads were aligned against the hg38 reference genome using Bowtie2 with parameters: `--local --very-sensitive-local --no-mixed --no-discordant --phred33 -I 10 -X 700`. Outputs were converted into BAM files using SAMtools, filtering for read quality above 10 (MAPQ > 10). Using bamCoverage from DeepTools, bigWig files were generated for visual inspection on IGV and heatmap plotting (see below). DNA-binding peak calling was performed with findPeaks from the HOMER suite. Differential enrichment analysis was conducted with `getDifferentialPeaks` between the control and the knockdown (KD) conditions.
+Paired-end CUT&RUN reads were aligned against the hg38 reference genome using Bowtie2 with parameters: `--local --very-sensitive-local --no-mixed --no-discordant --phred33 -I 10 -X 700`. Outputs were converted into BAM files using SAMtools, filtering for read quality above 10 (MAPQ > 10). Using bamCoverage from DeepTools, bigWig files were generated for visual inspection on IGV and heatmap plotting (see script: CUT&RUN_analysis.sn). DNA-binding peak calling was performed with findPeaks from the HOMER suite. Differential enrichment analysis was conducted with `getDifferentialPeaks` between the control and the knockdown (KD) conditions.
 
 ```bash
 # Creation of tag directories for both control and target samples
