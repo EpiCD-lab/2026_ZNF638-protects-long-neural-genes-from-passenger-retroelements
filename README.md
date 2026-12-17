@@ -2,7 +2,7 @@
 
 ## Contents
 
-- [Software](#software)
+- [Softwares](#softwares)
 - [Intronic retroelements occupancy analysis](#intronic-retroelements-occupancy-analysis)
 - [Characterisation of intronic retroelements in neural genes](#characterisation-of-intronic-retroelements-in-neural-genes)
 - [Bulk RNA short-read sequencing](#bulk-rna-short-read-sequencing)
@@ -10,7 +10,7 @@
 - [Cytidine cluster analysis](#cytidine-cluster-analysis)
 - [Native RIP-seq analysis](#native-rip-seq-analysis)
 
-## Software
+## Softwares
 
 | Tool | Version |
 |---|---|
